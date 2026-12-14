@@ -1,50 +1,105 @@
-# ParaMAG: Pipeline for Metagenome-Assembled Genomes for Intracellular Parasites
+# ParaMAG
 
-This repository contains a Snakemake pipeline and a corresponding conda environment file for performing metagenomic assembly, binning, and phylogenomic analysis, with a focus on intracellular parasites and other organisms with reduced genomes.
+Запустите `python paramag.py` из рабочей папки. Snakemake выполнит контроль качества, обрезку ридов, сборку, картирование, расчёт покрытия, биннинг и оценку бинов в BUSCO. Если подготовлены референсные протеомы, та же команда построит филогенетические деревья. Итоговый отчёт — `report/summary_report.md`.
 
-## Requirements
-- Snakemake
-- Python 3.8+
-- Conda (optional, but recommended)
+| Что подготовлено в рабочей папке | Что войдёт в отчёт |
+| --- | --- |
+| Только пути к ридам в `config.yaml` | Сводка по пяти наборам BUSCO для каждого бина |
+| Дополнительно `references/*.faa` | Также дерево IQ-TREE по общей матрице |
+| Референсы и дистрибутив ASTRAL-III | Оба итоговых дерева и файл генных деревьев |
 
-## Installation
-Clone this repository:
-```
-git clone https://github.com/mikeraiko/ParaMAG.git
-cd ParaMAG
-```
+## Установка
 
-## Usage
+Из каталога проекта в Linux или WSL создайте окружение один раз.
 
-### Step 1: Run with your own data
-Prepare your input files and create a minimal config file `config.yaml` like this:
-```yaml
-reads1: data/sample_R1.fastq.gz
-reads2: data/sample_R2.fastq.gz
-adapter_file: adapters/TruSeq3-PE.fa
-```
-Then run the wrapper script:
-```
-python paramag.py --run --config config.yaml
+```bash
+conda env create -f environment.yaml
+conda activate paramag
 ```
 
+### Пять наборов BUSCO
 
+Для каждого бина ParaMAG запускает пять отдельных проверок. Наборы соответствуют разделу Methods статьи Rayko & Nassonova (2025).
 
-### Step 2: Run on example data
-To test the pipeline:
-```
-python paramag.py --example
-```
-This will automatically run the full workflow on a small test dataset.
+| Набор | Маркеры в выпуске от 08.01.2024 | Назначение |
+| --- | ---: | --- |
+| `fungi_odb10` | 758 | Оценка по грибным маркерам и филогенетика |
+| `microsporidia_odb10` | 600 | Оценка по маркерам микроспоридий |
+| `eukaryota_odb10` | 255 | Общие эукариотические маркеры |
+| `metazoa_odb10` | 954 | Проверка возможной примеси материала животных |
+| `bacteria_odb10` | 124 | Проверка возможной бактериальной примеси |
 
-### Help
-For help and additional options:
-```
-python paramag.py --help
+При первом запуске BUSCO загружает недостающие наборы через интернет. Для координации загрузок используется команда `flock` из util-linux. Для автономного запуска заранее разместите все пять распакованных каталогов в `busco_downloads/lineages/`. В каждом должен быть `dataset.cfg`.
+
+Сводная таблица `report/busco.tsv` содержит по одной строке на сочетание бина и набора. Значения — количества групп маркеров. Complete складывается из Single и Duplicated. Сумма Complete, Fragmented и Missing равна Total. Доля полных маркеров показывает результат проверки относительно конкретного набора. Для вывода о загрязнении требуется дополнительная проверка происхождения последовательностей.
+
+### Если нужна филогенетика
+
+1. Создайте `references/` и положите туда по одному белковому FASTA на каждый референсный таксон, например `references/E_cuniculi.faa`. Имя до `.faa` станет подписью на дереве. Начинайте его с латинской буквы, используйте латинские буквы, цифры и подчёркивания. Префикс `bin_` зарезервирован для бинов.
+2. Для анализа нужно не менее четырёх таксонов суммарно. Например, к одному бину добавьте три референсных протеома. Для дерева используются только общие однокопийные маркеры `fungi_odb10` из бинов и референсных протеомов.
+3. Для второго дерева распакуйте дистрибутив ASTRAL-III 5.7.8 так, чтобы из рабочей папки были доступны `Astral/astral.5.7.8.jar` и соседняя папка `Astral/lib/` с библиотеками. Нужна команда `java`. Референсные данные и ASTRAL устанавливаются отдельно. [Репозиторий ASTRAL](https://github.com/smirarab/ASTRAL)
+
+## Полный запуск на своих данных
+
+Для каждой пары файлов R1 и R2 используйте отдельную рабочую копию проекта. Имена выходных файлов фиксированы. Все команды выполняйте из папки с `snakefile` в активированном окружении `paramag`.
+
+1. Откройте `config.yaml` и замените оба пути на файлы своей библиотеки. Пути могут быть абсолютными или относительными от рабочей папки.
+
+   ```yaml
+   reads1: "data/sample_R1.fastq.gz"
+   reads2: "data/sample_R2.fastq.gz"
+   ```
+
+2. Запустите пайплайн.
+
+   ```bash
+   python paramag.py
+   ```
+
+3. После успешного завершения откройте `report/summary_report.md`. Отчёты FastQC находятся в `qc_reports/`, сборка — в `spades_output/contigs.fasta`, средняя глубина по контигам — в `abundance_data.tsv`, бины — в `maxbin_output/`, результаты BUSCO — в `busco_output/`. Если MaxBin не выделил ни одного бина, программа остановится с указанием на `logs/maxbin.log`.
+
+## Как выбрать бины для дерева
+
+По умолчанию с референсами в анализ попадают все полученные бины. Для отбора сначала запустите пайплайн без папки `references/`, проверьте бины и сводки BUSCO. Затем добавьте референсы и передайте номера проверенных бинов с ведущими нулями. Например, для файлов `bin.001.fasta` и `bin.003.fasta` выполните в той же папке команду ниже.
+
+```bash
+python paramag.py --tree-bins 001 003
 ```
 
-## Output
-- `maxbin_output/`: binned genomes
-- `busco_output/`: completeness metrics
-- `super_tree_output.tre`: consensus tree
-- `report/summary_report.md`: summary report
+Snakemake использует готовые результаты. При последующих запусках сохраняйте тот же список, если хотите воспроизвести отбор. Программа проверяет наличие бинов и общий набор маркеров. Решение о пригодности бина для филогенетического анализа принимает исследователь.
+
+## Как строятся деревья
+
+Для каждого общего однокопийного маркера `scripts/align_markers.py` выравнивает белки в MAFFT и обрезает выравнивание в trimAl. Скрипт пропускает маркер, если у какого-либо таксона последовательность пуста, содержит внутренний символ `*` или после обрезки не остаётся информативных аминокислот. Предупреждения о предсказаниях Miniprot проверяйте отдельно в отчётах BUSCO.
+
+- **Общая матрица.** IQ-TREE 3 строит дерево `super_tree_output.tre` по `aligned_bins.fasta` с разделами `phylogeny/partitions.nex`, моделью LG+G4 и 1 000 ультрабыстрых бутстреп-повторов.
+- **Отдельные маркеры.** При наличии ASTRAL IQ-TREE 3 строит дерево для каждого выравнивания из `phylogeny/loci/` с моделью LG. ASTRAL-III получает `phylogeny/gene_trees.nwk` и записывает видовое дерево в `phylogeny/astral.tre`.
+
+В отчёте указаны включённые таксоны и ссылки на деревья либо причина пропуска. Если общих пригодных маркеров нет, проверьте `logs/align_markers.log`.
+
+В статье указаны SPAdes 3.15 и BUSCO 5, в данном окружении — SPAdes 4.3.0 и BUSCO 6.1.0. Схема двух ветвей филогенетики приведена в Methods и на рис. 1. [Rayko & Nassonova, 2025](https://doi.org/10.1007/s11557-025-02098-9)
+
+## Потоки и память
+
+По умолчанию Snakemake распределяет между задачами до 16 ядер. Таблица показывает, сколько потоков получает каждая программа при таком бюджете. Числа задаются в `snakefile`. Фактическая загрузка процессора меняется по ходу работы.
+
+| Программа | Потоки | Дополнительно |
+| --- | ---: | --- |
+| FastQC | 4 | Два входных файла |
+| Trimmomatic | 8 | Куча Java до 4 ГиБ, адаптеры из `adapters.fa` |
+| SPAdes | 16 | Лимит памяти 50 ГБ, режим `--sc` |
+| Bowtie2 | 16 | Картирование парных ридов |
+| MaxBin | 8 | Число бинов определяется во время запуска |
+| BUSCO | 8 | На каждую пару «бин и набор» или один референсный протеом |
+| MAFFT и IQ-TREE по общей матрице | 4 | На каждое правило |
+| IQ-TREE для отдельных маркеров | 1 | Последовательно по генам |
+
+На машине с меньшим числом доступных ядер укажите, например, `python paramag.py --threads 4`. Snakemake уменьшит число потоков соответствующих задач. Ограничения памяти задаются отдельно.
+
+## Дополнительные режимы проверки
+
+Эти команды можно пропустить при обычном запуске.
+
+- `python paramag.py --dry-run` показывает план без вычислений. Задачи BUSCO становятся видны после того, как MaxBin создаст бины.
+- `python paramag.py --example` проверяет FastQC на двух маленьких файлах из `example_data/`. Комплектный `config.yaml` изначально указывает на эти демонстрационные файлы. Для полного анализа подставьте свою библиотеку.
+- `python paramag.py --help` показывает доступные параметры.

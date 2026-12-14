@@ -1,82 +1,48 @@
-# cli_wrapper.py
+"""Run ParaMAG in the current project directory with an existing configuration."""
 import argparse
-import os
+import json
 import subprocess
-import sys
-import yaml
+from pathlib import Path
 
 
-def write_config(reads1, reads2, adapter_file, config_path):
-    config = {
-        'reads1': reads1,
-        'reads2': reads2,
-        'adapter_file': adapter_file or 'adapters.fa'
-    }
-    with open(config_path, 'w') as f:
-        yaml.dump(config, f)
-    print(f"[INFO] Generated config file at {config_path}")
-
-
-def validate_args(args):
-    if not os.path.exists(args.reads1):
-        sys.exit(f"Error: Input file {args.reads1} not found.")
-    if not os.path.exists(args.reads2):
-        sys.exit(f"Error: Input file {args.reads2} not found.")
-    if args.adapter_file and not os.path.exists(args.adapter_file):
-        sys.exit(f"Error: Adapter file {args.adapter_file} not found.")
-
-
-def run_pipeline(args):
-    config_path = args.config or "autogen_config.yaml"
-    write_config(args.reads1, args.reads2, args.adapter_file, config_path)
-
-    snakemake_cmd = [
-        "snakemake",
-        "--cores", str(args.threads),
-        "--use-conda",
-        "--snakefile", "snakefile",
-        "--configfile", config_path,
-        "--rerun-incomplete",
-        "--printshellcmds",
-        "--latency-wait", "30"
-    ]
-    print("\n[INFO] Running pipeline...")
-    subprocess.run(snakemake_cmd, check=True)
-    print("\n[INFO] Pipeline finished successfully.")
-
-
-def run_example():
-    print("[INFO] Downloading and running example dataset...")
-  #  os.mkdir("example_run")
-  #  os.chdir("example_run")
-    subprocess.run(["python", "paramag.py", "--reads1", "example_data/sample_R1.fastq",
-                    "--reads2", "example_data/sample_R2.fastq",
-                    "--adapter-file", "adapters.fa",
-                    "--threads", "4"])
-
-
-
-
-def main():
-    parser = argparse.ArgumentParser(description="ParaMAG pipeline wrapper")
-    parser.add_argument("--reads1", help="Path to R1 FASTQ file")
-    parser.add_argument("--reads2", help="Path to R2 FASTQ file")
-    parser.add_argument("--adapter-file", help="Path to adapter file (default: adapters.fa)", default="adapters.fa")
-    parser.add_argument("--config", help="Output config file (optional)")
-    parser.add_argument("--threads", type=int, default=4, help="Number of threads to use")
-    parser.add_argument("--example", action="store_true", help="Run pipeline on included example dataset")
-
-    if len(sys.argv) == 1:
-        parser.print_help()
-        sys.exit(0)
-
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("config.yaml"))
+    parser.add_argument("--reads1", type=Path)
+    parser.add_argument("--reads2", type=Path)
+    parser.add_argument("--adapter-file", type=Path)
+    parser.add_argument("--tree-bins", nargs="+", metavar="ID", help="Bin IDs for phylogeny, e.g. 001 003")
+    parser.add_argument("--threads", type=int, default=16, help="Total Snakemake cores (default: 16)")
+    parser.add_argument("--run", action="store_true", help="Run the workflow (default)")
+    parser.add_argument("--example", action="store_true", help="Check the bundled reads with FastQC")
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-
+    if args.threads < 1 or not args.config.is_file():
+        parser.error("Provide a positive thread count and an existing YAML config file.")
+    if bool(args.reads1) != bool(args.reads2) or (args.example and args.reads1):
+        parser.error("Use both --reads1 and --reads2, or use --example.")
+    command = ["snakemake", "--cores", str(args.threads), "--snakefile", "snakefile",
+               "--configfile", str(args.config), "--rerun-incomplete", "--printshellcmds"]
     if args.example:
-        run_example()
-    else:
-        validate_args(args)
-        run_pipeline(args)
+        args.reads1 = Path("example_data/sample_R1.fastq")
+        args.reads2 = Path("example_data/sample_R2.fastq")
+        command.append("qc_reports/fastqc_done.txt")
+    if args.dry_run:
+        command.append("--dry-run")
+    overrides = []
+    for key, path in (("reads1", args.reads1), ("reads2", args.reads2),
+                      ("adapter_file", args.adapter_file)):
+        if path is not None:
+            if not path.is_file():
+                parser.error(f"Missing file: {path}")
+            overrides.append(f"{key}={path}")
+    if args.tree_bins:
+        if args.example or not all(item.isdigit() for item in args.tree_bins):
+            parser.error("Use numeric --tree-bins IDs only with a full run.")
+        overrides.append("tree_bins=" + json.dumps(args.tree_bins))
+    if overrides:
+        command.extend(["--config", *overrides])
+    subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":
