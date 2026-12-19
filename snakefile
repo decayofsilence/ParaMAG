@@ -1,141 +1,353 @@
-# Snakefile (с использованием IQ-TREE вместо RAxML)
+import csv
+import json
+import re
+from pathlib import Path
+
 configfile: "config.yaml"
 
 reads1 = config["reads1"]
 reads2 = config["reads2"]
-adapter_file = config["adapter_file"]
+adapter_file = config.get("adapter_file", "adapters.fa")
+lineages = ["fungi_odb10", "microsporidia_odb10", "eukaryota_odb10", "metazoa_odb10", "bacteria_odb10"]
+tree_lineage = "fungi_odb10"
+summary_path = "busco_output/bin.{binid}/short_summary.specific.{lineage}.txt"
+run_path = "busco_output/{lineage}/bin.{binid}/run"
 
-bins = glob_wildcards("maxbin_output/bin.{binid}.fasta")
+
+references = {p.stem: str(p) for p in sorted(Path("references").glob("*.faa"))}
+for name in references:
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.startswith("bin_"):
+        raise ValueError(f"Invalid taxon name: {name}. Use e.g. references/E_cuniculi.faa.")
+if config.get("tree_bins") and not references:
+    raise ValueError("--tree-bins requires reference proteomes in references/*.faa.")
+
+astral_jar = "Astral/astral.5.7.8.jar"
+use_astral = bool(references) and Path(astral_jar).is_file()
+
+
+def bin_ids():
+    outdir = checkpoints.maxbin.get().output.bins
+    ids = glob_wildcards(outdir + "/bin.{binid,[0-9]+}.fasta").binid
+    if not ids:
+        raise ValueError("MaxBin produced no numbered bin FASTA files. See logs/maxbin.log.")
+    with open(Path(outdir) / "bin.summary") as handle:
+        expected = sorted(row["Bin name"] for row in csv.DictReader(handle, delimiter="\t"))
+    if expected != sorted(f"bin.{i}.fasta" for i in ids):
+        raise ValueError("MaxBin FASTA files do not match bin.summary. Check the binning output.")
+    return sorted(ids, key=int)
+
+
+def bin_fastas(wildcards):
+    return expand("maxbin_output/bin.{binid}.fasta", binid=bin_ids())
+
+
+def busco_summaries(wildcards):
+    return expand(summary_path, binid=bin_ids(), lineage=lineages)
+
+
+def busco_bin(wildcards):
+    if wildcards.binid not in bin_ids():
+        raise ValueError(f"MaxBin did not produce bin {wildcards.binid}.")
+    return f"maxbin_output/bin.{wildcards.binid}.fasta"
+
 
 rule all:
     input:
         "qc_reports/fastqc_done.txt",
         "spades_output/contigs.fasta",
         "abundance_data.tsv",
-        expand("maxbin_output/bin.{binid}.fasta", binid=bins.binid),
-        expand("busco_output/bin.{binid}/short_summary.specific.fungi_odb10.txt", binid=bins.binid),
-        "super_tree_output.tre",
-        "report/summary_report.md"
+        bin_fastas,
+        busco_summaries,
+        "report/summary_report.md",
+        "report/busco.tsv"
 
 rule fastqc:
     input:
         reads1, reads2
     output:
         "qc_reports/fastqc_done.txt"
+    threads: 4
     shell:
         """
-        fastqc {input} -o qc_reports/
+        fastqc --threads {threads} {input:q} --outdir qc_reports/
         touch {output}
         """
 
 rule trimmomatic:
     input:
         r1=reads1,
-        r2=reads2
+        r2=reads2,
+        adapters=adapter_file
     output:
-        r1_paired="trimmed/sample_R1_paired.fastq",
-        r1_unpaired="trimmed/sample_R1_unpaired.fastq",
-        r2_paired="trimmed/sample_R2_paired.fastq",
-        r2_unpaired="trimmed/sample_R2_unpaired.fastq"
+        r1_paired="trimmed/sample_R1_paired.fastq.gz",
+        r1_unpaired="trimmed/sample_R1_unpaired.fastq.gz",
+        r2_paired="trimmed/sample_R2_paired.fastq.gz",
+        r2_unpaired="trimmed/sample_R2_unpaired.fastq.gz"
     params:
-        adapter_file=adapter_file
+        heap_gb=4
+    threads: 8
     shell:
-        """
-        trimmomatic PE {input.r1} {input.r2} \
+        r"""
+        trimmomatic -Xmx{params.heap_gb}g PE -threads {threads} {input.r1:q} {input.r2:q} \
             {output.r1_paired} {output.r1_unpaired} \
             {output.r2_paired} {output.r2_unpaired} \
-            ILLUMINACLIP:{params.adapter_file}:2:30:10 LEADING:3 TRAILING:3 SLIDINGWINDOW:4:15 MINLEN:36
+            ILLUMINACLIP:{input.adapters:q}:2:30:10 LEADING:3 TRAILING:3 SLIDINGWINDOW:4:15 MINLEN:36
         """
+
+rule join_singletons:
+    input:
+        rules.trimmomatic.output.r1_unpaired, rules.trimmomatic.output.r2_unpaired
+    output:
+        temp("trimmed/unpaired.fastq.gz")
+    shell:
+        "cat {input:q} > {output:q}"
 
 rule spades:
     input:
-        r1="trimmed/sample_R1_paired.fastq",
-        r2="trimmed/sample_R2_paired.fastq"
+        r1=rules.trimmomatic.output.r1_paired,
+        r2=rules.trimmomatic.output.r2_paired,
+        single=rules.join_singletons.output[0]
     output:
         "spades_output/contigs.fasta"
+    threads: 16
+    params:
+        memory=50
     shell:
-        "spades.py --sc -1 {input.r1} -2 {input.r2} -o spades_output/"
+        r"""
+        # SPAdes rejects empty singleton libraries.
+        single=()
+        has_reads=$(python -c 'import gzip,sys; print(int(bool(gzip.open(sys.argv[1]).read(1))))' {input.single:q})
+        if [[ "$has_reads" == 1 ]]; then
+            single=(-s {input.single:q})
+        fi
+        spades.py --sc -t {threads} -m {params.memory} -1 {input.r1:q} -2 {input.r2:q} "${{single[@]}}" -o spades_output/
+        """
 
-rule abundance:
+rule mapping:
     input:
         contigs="spades_output/contigs.fasta",
-        r1="trimmed/sample_R1_paired.fastq",
-        r2="trimmed/sample_R2_paired.fastq"
+        r1=rules.trimmomatic.output.r1_paired,
+        r2=rules.trimmomatic.output.r2_paired
     output:
         bam="aln.bam",
-        depth="abundance_data.tsv"
+        bai="aln.bam.bai"
+    threads: 16
     shell:
         """
         bowtie2-build {input.contigs} contigs_index
-        bowtie2 -x contigs_index -1 {input.r1} -2 {input.r2} | samtools view -bS - | samtools sort -o {output.bam}
-        samtools index {output.bam}
-        jgi_summarize_bam_contig_depths --outputDepth {output.depth} {output.bam}
+        bowtie2 -p {threads} -x contigs_index -1 {input.r1} -2 {input.r2} | samtools view -bS - | samtools sort -o {output.bam}
+        samtools index {output.bam} {output.bai}
         """
 
-rule coverage:
+rule abundance:
     input:
-        bam="aln.bam"
+        bam="aln.bam",
+        bai="aln.bam.bai"
     output:
-        "coverage.tsv"
+        depth="abundance_data.tsv"
     shell:
-        "samtools idxstats {input.bam} > {output}"
+        r"""
+        samtools depth -aa {input.bam:q} | LC_ALL=C awk '
+            function emit_mean() {{
+                printf "%s\t%.6f\n", contig, total / bases
+            }}
+            $2 == 1 {{
+                if (NR > 1) emit_mean()
+                contig = $1
+                total = 0
+                bases = 0
+            }}
+            {{ total += $3; bases++ }}
+            END {{ if (NR) emit_mean() }}
+        ' > {output.depth:q}
+        """
 
-rule maxbin:
+checkpoint maxbin:
     input:
         contigs="spades_output/contigs.fasta",
         abund="abundance_data.tsv"
     output:
-        expand("maxbin_output/bin.{i:03}.fasta", i=range(1, 6))
+        bins=directory("maxbin_output")
+    log:
+        "logs/maxbin.log"
+    threads: 8
     shell:
         """
-        run_MaxBin.pl -contig {input.contigs} -out maxbin_output/bin -abund {input.abund}
+        mkdir -p {output.bins:q}
+        run_MaxBin.pl -thread {threads} -contig {input.contigs:q} -out {output.bins:q}/bin -abund {input.abund:q} > {log:q} 2>&1
         """
+
+rule bins:
+    input:
+        bin_fastas
 
 rule busco:
     input:
-        "maxbin_output/bin.{binid}.fasta"
+        busco_bin
     output:
-        "busco_output/bin.{binid}/short_summary.specific.fungi_odb10.txt"
+        run=directory(run_path),
+        summary=summary_path,
+        metrics=summary_path.replace(".txt", ".json")
     params:
-        lineage="fungi_odb10",
-        outdir="busco_output/bin.{binid}"
+        outdir="busco_output/{lineage}/bin.{binid}"
+    wildcard_constraints:
+        lineage="|".join(lineages)
+    threads: 8
+    log:
+        "logs/busco/bin.{binid}.{lineage}.log"
     shell:
-        "busco -i {input} -l {params.lineage} -o {params.outdir} -m genome"
+        r"""
+        # Serialize first-time downloads because BUSCO updates a shared catalogue.
+        dataset=busco_downloads/lineages/{wildcards.lineage}/dataset.cfg
+        (
+            flock 9
+            if [[ ! -s "$dataset" ]]; then
+                busco --download {wildcards.lineage} --opt-out-run-stats
+            fi
+        ) 9>logs/busco/download.lock > {log:q} 2>&1
+        busco -i {input:q} -l {wildcards.lineage} -o run --out_path {params.outdir:q} \
+            -m genome -c {threads} --offline --opt-out-run-stats >> {log:q} 2>&1
+        cp {output.run:q}/run_{wildcards.lineage}/short_summary.txt {output.summary:q}
+        cp {output.run:q}/run_{wildcards.lineage}/short_summary.json {output.metrics:q}
+        """
+
+
+rule reference_busco:
+    input:
+        protein=lambda wc: references[wc.taxon],
+        summaries=lambda wc: expand(summary_path, binid=bin_ids(), lineage=tree_lineage)
+    output:
+        run=directory("reference_busco/{taxon}/run")
+    params:
+        outdir="reference_busco/{taxon}"
+    threads: 8
+    log:
+        "logs/reference_busco/{taxon}.log"
+    shell:
+        "busco -i {input.protein:q} -l {tree_lineage} -m proteins -o run --offline "
+        "--out_path {params.outdir:q} -c {threads} --opt-out-run-stats > {log:q} 2>&1"
+
+
+def tree_bins(wildcards):
+    available = bin_ids()
+    selected = config.get("tree_bins") or available
+    if not set(selected).issubset(available) or len(set(selected)) != len(selected):
+        raise ValueError(f"tree_bins must contain distinct IDs from {available}")
+    if len(selected) + len(references) < 4:
+        raise ValueError("Provide at least four taxa in total (selected bins plus reference proteomes).")
+    return expand(run_path, binid=selected, lineage=tree_lineage)
+
 
 rule align_bins:
     input:
-        expand("maxbin_output/bin.{binid}.fasta", binid=bins.binid)
+        bins=tree_bins,
+        refs=expand("reference_busco/{taxon}/run", taxon=references),
+        program="scripts/align_markers.py"
     output:
-        "aligned_bins.fasta"
+        alignment="aligned_bins.fasta",
+        partitions="phylogeny/partitions.nex",
+        loci=directory("phylogeny/loci")
+    threads: 4
+    log:
+        "logs/align_markers.log"
     shell:
-        """
-        cat {input} > concatenated_bins.fasta
-        mafft --auto concatenated_bins.fasta > {output}
-        """
+        "python {input.program:q} --bins {input.bins:q} --references {input.refs:q} "
+        "--lineage {tree_lineage} --threads {threads} --alignment {output.alignment:q} "
+        "--partitions {output.partitions:q} --loci {output.loci:q} > {log:q} 2>&1"
+
 
 rule phylogenomics:
     input:
-        "aligned_bins.fasta"
+        alignment=rules.align_bins.output.alignment,
+        partitions=rules.align_bins.output.partitions
     output:
         "super_tree_output.tre"
+    threads: 4
+    log:
+        "logs/iqtree.log"
     shell:
+        r"""
+        iqtree3 -s {input.alignment:q} -p {input.partitions:q} -m LG+G4 -B 1000 \
+            -seed 42 -nt {threads} -pre phylogeny/iqtree -redo > {log:q} 2>&1
+        cp phylogeny/iqtree.treefile {output:q}
         """
-        iqtree2 -s {input} -m MFP -bb 1000 -nt AUTO -pre iqtree_output
-        cp iqtree_output.treefile {output}
+
+
+rule gene_trees:
+    input:
+        loci=rules.align_bins.output.loci
+    output:
+        trees="phylogeny/gene_trees.nwk"
+    log:
+        "logs/gene_trees.log"
+    shell:
+        r"""
+        mkdir -p phylogeny/genes
+        : > {output.trees:q}
+        for locus in {input.loci:q}/*.faa; do
+            prefix="phylogeny/genes/$(basename "$locus" .faa)"
+            iqtree3 -s "$locus" -m LG -nt 1 -seed 42 -pre "$prefix" -redo >> {log:q} 2>&1
+            cat "$prefix.treefile" >> {output.trees:q}
+        done
         """
+
+
+rule astral:
+    input:
+        trees=rules.gene_trees.output.trees,
+        jar=astral_jar
+    output:
+        "phylogeny/astral.tre"
+    log:
+        "logs/astral.log"
+    shell:
+        "java -jar {input.jar:q} -i {input.trees:q} -o {output:q} > {log:q} 2>&1"
+
 
 rule report:
     input:
-        summaries=expand("busco_output/bin.{binid}/short_summary.specific.fungi_odb10.txt", binid=bins.binid),
-        tree="super_tree_output.tre"
+        summaries=busco_summaries,
+        metrics=lambda wc: [Path(p).with_suffix(".json").as_posix() for p in busco_summaries(wc)],
+        bins=bin_fastas,
+        tree=["super_tree_output.tre"] if references else [],
+        species_tree=["phylogeny/astral.tre"] if use_astral else []
+    params:
+        taxa=sorted(references),
+        selection=config.get("tree_bins", [])
     output:
-        "report/summary_report.md"
-    shell:
-        """
-        echo "# Pipeline Summary Report" > {output}
-        echo "\n## BUSCO Summaries" >> {output}
-        for f in {input.summaries}; do echo "\n### $$f" >> {output}; tail -n 10 $$f >> {output}; done
-        echo "\n## Phylogenetic Tree File" >> {output}
-        echo "Tree saved as: {input.tree}" >> {output}
-        """
-
+        report="report/summary_report.md",
+        table="report/busco.tsv"
+    run:
+        sections = ["# ParaMAG — BUSCO", f"MaxBin bins: {len(input.bins)}", "[TSV](busco.tsv)"]
+        columns = ["Bin", "Lineage", "Complete", "Single", "Duplicated", "Fragmented", "Missing", "Total"]
+        table = [" | ".join(columns), " | ".join(["---"] * len(columns))]
+        with open(output.table, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+            writer.writerow(columns)
+            for metric in input.metrics:
+                path = Path(metric)
+                dataset = path.stem.removeprefix("short_summary.specific.")
+                result = json.loads(path.read_text())["results"]
+                row = [path.parent.name, dataset, result["Complete BUSCOs"], result["Single copy BUSCOs"],
+                       result["Multi copy BUSCOs"], result["Fragmented BUSCOs"], result["Missing BUSCOs"],
+                       result["n_markers"]]
+                writer.writerow(row)
+                table.append(" | ".join(map(str, row)))
+        sections.append("\n".join(table))
+        for summary in input.summaries:
+            path = Path(summary)
+            sections.extend([f"## {path.parent.name} — {path.stem.removeprefix('short_summary.specific.')}", "```text", path.read_text().strip(), "```"])
+        sections.append("## Phylogeny")
+        if input.tree:
+            selected = params.selection or [Path(p).stem.removeprefix("bin.") for p in input.bins]
+            sections.append("Bins: " + ", ".join(selected))
+            sections.append("Reference taxa: " + ", ".join(params.taxa))
+            sections.append("[IQ-TREE supermatrix](../super_tree_output.tre)")
+            if input.species_tree:
+                sections.append("[Gene trees](../phylogeny/gene_trees.nwk)")
+                sections.append("[ASTRAL species tree](../phylogeny/astral.tre)")
+            else:
+                sections.append(f"ASTRAL skipped: {astral_jar} was not found.")
+        else:
+            sections.append("Phylogeny skipped: no reference proteomes in references/*.faa.")
+        Path(output.report).write_text("\n\n".join(sections) + "\n", encoding="utf-8")
