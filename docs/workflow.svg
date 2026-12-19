@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="202" viewBox="0 0 1040 202" role="img" aria-labelledby="title description">
+  <title id="title">ParaMAG workflow</title>
+  <desc id="description">Paired reads undergo quality control, assembly, binning and BUSCO assessment. Reference proteins enable optional tree inference.</desc>
+  <rect width="1040" height="202" rx="14" fill="#f2f7fa"/>
+  <rect x="824" y="0" width="216" height="202" rx="14" fill="#def4ed"/>
+  <g fill="none" stroke="#7993a5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M167 74h76m-8-7 8 7-8 7M372 74h76m-8-7 8 7-8 7M577 74h76m-8-7 8 7-8 7"/>
+    <path stroke="#0a806b" stroke-dasharray="5 6" d="M782 74h80"/>
+    <path stroke="#0a806b" d="m854 67 8 7-8 7"/>
+  </g>
+  <g fill="none" stroke="#193e5b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M75 50h22m14 0h19M86 66h27m14 0h13M68 82h16m13 0h26M81 98h20m15 0h19"/>
+    <path stroke="#009681" d="M111 50h19M86 66h27M97 82h26M81 98h20"/>
+    <path d="M274 60h34m9 0h22M284 75h49M270 90h67"/>
+    <path stroke="#009681" d="M293 60h15M284 75h24M293 90h15"/>
+    <path stroke-width="2" stroke-dasharray="3 5" stroke="#6e8fa6" d="M293 44v60M308 44v60"/>
+    <g stroke-width="2.5">
+      <rect x="474" y="43" width="36" height="62" rx="8"/>
+      <rect x="517" y="43" width="36" height="62" rx="8" stroke="#008673"/>
+    </g>
+    <path stroke-width="5" d="M484 61h14m-12 13h14m-16 13h11"/>
+    <path stroke="#009681" stroke-width="5" d="M529 61h12m-14 13h14m-10 13h12"/>
+    <path stroke-width="3" d="M689 43h43l13 13v49h-56zM732 43v14h13M701 66h19M701 78h31M701 90h23"/>
+    <path stroke="#009681" stroke-width="5" d="M701 66h11M701 78h22M701 90h16"/>
+    <path stroke="#096859" stroke-width="3.5" d="M891 75h15M906 54v42h49M906 54h23M929 43v22M929 43h26M929 65h26"/>
+    <path stroke="#009681" stroke-width="10" d="M959 43h.1M959 65h.1M959 96h.1"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#163751">
+    <g font-size="22" font-weight="700">
+      <text x="104" y="141">Paired reads</text>
+      <text x="307" y="141">Assembly</text>
+      <text x="514" y="141">Binning</text>
+      <text x="717" y="141">BUSCO report</text>
+      <text x="931" y="141" fill="#095f54">Phylogeny</text>
+    </g>
+    <g font-size="17" fill="#415f74">
+      <text x="104" y="169">QC and trimming</text>
+      <text x="307" y="169">Contigs and depth</text>
+      <text x="514" y="169">MaxBin 2</text>
+      <text x="717" y="169">Five marker sets</text>
+      <text x="931" y="169" fill="#095f54">With references</text>
+    </g>
+    <text x="931" y="23" font-size="12" font-weight="700" letter-spacing="2" fill="#096859">OPTIONAL</text>
+  </g>
+</svg>
