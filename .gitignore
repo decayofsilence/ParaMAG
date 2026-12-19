@@ -1,0 +1,33 @@
+# Local libraries, configuration and external resources
+/data
+/input_reads
+/sample.yaml
+/full.yaml
+/test.yaml
+/references
+/Astral
+/busco_downloads
+
+# Snakemake state, intermediates and reports
+/.snakemake
+/logs
+/qc_reports
+/trimmed
+/spades_output
+/contigs_index*.bt2*
+/aln.bam*
+/abundance_data.tsv
+/maxbin_output
+/busco_output
+/reference_busco
+/aligned_bins.fasta
+/phylogeny
+/super_tree_output.tre
+/report
+*.log
+
+# Python and desktop metadata
+/.venv
+__pycache__/
+*.py[cod]
+.DS_Store
