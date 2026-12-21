@@ -21,8 +21,11 @@ changing the bin selection or reference set.
 | `--tree-bins ID [ID ...]` | Select numbered bins for the optional phylogeny. Preserve leading zeros. |
 | `--run` | Accepted for compatibility. A full workflow is already the default. |
 
-The default YAML points to the small example. Running without `--example`
-requests a full analysis even if the configuration still contains those paths.
+The bundled YAML contains no read paths. Supply both `reads1` and `reads2`
+in your YAML or override both together on the command line. The wrapper
+checks that the files are distinct and reads the first record of each
+plain or gzipped FASTQ. A full scan and pair synchronization check are outside
+the scope of this preflight check.
 For command-line help, use `python paramag.py --help`.
 
 ## BUSCO datasets
@@ -64,10 +67,28 @@ bins 001 and 003 exist, add the references and run the following command.
 python paramag.py --config sample.yaml --tree-bins 001 003
 ```
 
-ParaMAG uses the single-copy proteins shared across all selected taxa in
-`fungi_odb10`. It aligns each locus with MAFFT and trims it with trimAl.
-The alignment script skips empty proteins, internal stops and loci where a
-taxon has no usable residues after trimming.
+The following optional keys in `sample.yaml` show the defaults.
+
+```yaml
+marker_occupancy: 0.5
+warn_below_loci: 3
+```
+
+For each single-copy `fungi_odb10` marker, multiply the fraction (greater
+than zero and at most one) by the total number of selected bins and references.
+Round up and require at least two usable proteins. With five taxa the default
+requires three. Set the fraction to 1.0 to require all five.
+
+ParaMAG excludes empty proteins and internal stops, then checks occupancy
+again after MAFFT and trimAl. Absent taxa receive gaps in the concatenated
+matrix only. A taxon absent from every retained locus stops tree inference.
+Gene trees for ASTRAL use only loci with at least four taxa. If none qualify,
+that branch stops with a diagnostic.
+
+Check `logs/align_markers.log` for counts by taxon and reference-only loci.
+The positive integer `warn_below_loci` controls the low-count warning for the
+matrix and the subset eligible for gene trees. It is a diagnostic, not a
+statistical confidence threshold. BUSCO reports are written before this stage.
 
 | Product | How to read it |
 | --- | --- |
@@ -96,6 +117,6 @@ Reducing the core budget does not change either limit.
 | No BUSCO jobs in the initial dry run | The MaxBin checkpoint determines the bin IDs at run time. |
 | No numbered bins or a mismatch with the summary | Compare `logs/maxbin.log` with `maxbin_output/bin.summary`. |
 | BUSCO stops during setup | Inspect `logs/busco/` and check for the dataset configuration files. |
-| No tree in the report | Check the phylogeny section of `report/summary_report.md` and the reference filenames. |
+| BUSCO reports exist but trees are missing | Check the run exit status, reference filenames and `logs/align_markers.log`. |
 | No shared usable protein markers | Inspect `logs/align_markers.log` and the set of included taxa. |
 | Tree support is difficult to interpret | Check locus counts, composition tests in `phylogeny/iqtree.log` and warnings in `logs/astral.log`. |

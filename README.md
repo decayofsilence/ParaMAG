@@ -28,7 +28,8 @@ for the HTML reports. The small example is a **QC check only**.
 
 Use a separate working copy per library. Output names are fixed.
 Create a local `sample.yaml` with paths to your reads, relative to the
-repository root or absolute.
+repository root or absolute. ParaMAG requires two distinct files and checks
+the first FASTQ record in each. Only `--example` selects bundled reads automatically.
 
 ```yaml
 reads1: "data/sample_R1.fastq.gz"
@@ -49,6 +50,8 @@ SPAdes has a 50 GB memory limit in the workflow.
 
 Start with `report/summary_report.md`. Use `report/busco.tsv` to compare bins
 across the five marker sets. Each row represents one bin and one dataset.
+Both files are written before optional phylogeny starts and remain available
+if tree inference fails.
 
 | Result | Location |
 | --- | --- |
@@ -61,17 +64,19 @@ across the five marker sets. Each row represents one bin and one dataset.
 
 ### Optional phylogeny
 
-ParaMAG reads protein FASTA files from `references/*.faa`. It uses single-copy
-BUSCO markers shared by **all** selected bins and reference taxa. Including
-another bin can reduce the set of shared markers. Check the marker count in
-`logs/align_markers.log` before interpreting a tree.
+ParaMAG reads protein FASTA files from `references/*.faa`. By default a
+single-copy BUSCO marker needs usable proteins from at least 50% of the
+selected bins and references combined. Add `marker_occupancy: 1.0` to
+`sample.yaml` to require every taxon as in the original validation run.
+Check per-taxon support in `logs/align_markers.log`. Some loci may cover
+only references. The default `warn_below_loci: 3` flags runs with 0–2 loci.
 
 See [reference requirements and bin selection](docs/guide.md#phylogeny) for
 the taxon minimum, `--tree-bins` and the optional ASTRAL distribution.
 
 ## Verification
 
-The full workflow completed all 26 jobs on the paired reads from
+The original full workflow (100% occupancy) completed all 26 jobs on the paired reads from
 [SRR7440175](https://www.ncbi.nlm.nih.gov/sra/SRR7440175) with two bins,
 ten bin–dataset rows and both tree outputs. Job and bin counts depend on the
 input and optional resources. [See the verification notes](docs/verification.md)
