@@ -1,8 +1,35 @@
 """Run ParaMAG in the current project directory with an existing configuration."""
 import argparse
+import gzip
 import json
 import subprocess
 from pathlib import Path
+
+import yaml
+from Bio.SeqIO.QualityIO import FastqGeneralIterator
+
+
+def validate_reads(config):
+    """Check both paths and the first record without scanning a whole library."""
+    paths = []
+    for key in ("reads1", "reads2"):
+        value = config.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Missing {key}: supply both FASTQ paths or use --example.")
+        path = Path(value)
+        if not path.is_file():
+            raise ValueError(f"Missing {key} FASTQ file: {path}")
+        opener = gzip.open if path.suffix.lower() == ".gz" else open
+        try:
+            with opener(path, "rt", encoding="ascii") as handle:
+                record = next(FastqGeneralIterator(handle), None)
+                if not record or not record[1]:
+                    raise ValueError("empty FASTQ record or file")
+        except (OSError, EOFError, ValueError) as exc:
+            raise ValueError(f"Invalid {key} FASTQ file {path}: {exc}") from exc
+        paths.append(path)
+    if paths[0].samefile(paths[1]):
+        raise ValueError("reads1 and reads2 must be different files.")
 
 
 def main() -> None:
@@ -27,6 +54,17 @@ def main() -> None:
         args.reads1 = Path("example_data/sample_R1.fastq")
         args.reads2 = Path("example_data/sample_R2.fastq")
         command.append("qc_reports/fastqc_done.txt")
+    try:
+        settings = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+        if settings is None:
+            settings = {}
+        if not isinstance(settings, dict):
+            raise ValueError("The YAML configuration must be a mapping.")
+        if args.reads1:
+            settings.update(reads1=str(args.reads1), reads2=str(args.reads2))
+        validate_reads(settings)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        parser.error(str(exc))
     if args.dry_run:
         command.append("--dry-run")
     overrides = []

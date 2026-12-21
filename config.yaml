@@ -1,2 +1,4 @@
-reads1: "example_data/sample_R1.fastq"
-reads2: "example_data/sample_R2.fastq"
+# Supply both FASTQ paths in your own YAML or via --reads1 and --reads2.
+# The bundled reads are selected only by --example.
+marker_occupancy: 0.5
+warn_below_loci: 3
