@@ -2,9 +2,11 @@ import csv
 import json
 import re
 from pathlib import Path
+from paramag import validate_reads
 
 configfile: "config.yaml"
 
+validate_reads(config)
 reads1 = config["reads1"]
 reads2 = config["reads2"]
 adapter_file = config.get("adapter_file", "adapters.fa")
@@ -15,11 +17,6 @@ run_path = "busco_output/{lineage}/bin.{binid}/run"
 
 
 references = {p.stem: str(p) for p in sorted(Path("references").glob("*.faa"))}
-for name in references:
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.startswith("bin_"):
-        raise ValueError(f"Invalid taxon name: {name}. Use e.g. references/E_cuniculi.faa.")
-if config.get("tree_bins") and not references:
-    raise ValueError("--tree-bins requires reference proteomes in references/*.faa.")
 
 astral_jar = "Astral/astral.5.7.8.jar"
 use_astral = bool(references) and Path(astral_jar).is_file()
@@ -51,6 +48,19 @@ def busco_bin(wildcards):
     return f"maxbin_output/bin.{wildcards.binid}.fasta"
 
 
+def phylogeny_targets(wildcards):
+    # Finish both BUSCO reports before even evaluating the optional tree DAG.
+    checkpoints.report.get()
+    if not references:
+        if config.get("tree_bins"):
+            raise ValueError("--tree-bins requires reference proteomes in references/*.faa.")
+        return []
+    for name in references:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.startswith("bin_"):
+            raise ValueError(f"Invalid taxon name: {name}. Use e.g. references/E_cuniculi.faa.")
+    return ["super_tree_output.tre"] + (["phylogeny/astral.tre"] if use_astral else [])
+
+
 rule all:
     input:
         "qc_reports/fastqc_done.txt",
@@ -59,7 +69,8 @@ rule all:
         bin_fastas,
         busco_summaries,
         "report/summary_report.md",
-        "report/busco.tsv"
+        "report/busco.tsv",
+        phylogeny_targets
 
 rule fastqc:
     input:
@@ -247,13 +258,19 @@ rule align_bins:
         alignment="aligned_bins.fasta",
         partitions="phylogeny/partitions.nex",
         loci=directory("phylogeny/loci")
+    params:
+        occupancy=config.get("marker_occupancy", 0.5),
+        warn_below=config.get("warn_below_loci", 3)
     threads: 4
     log:
         "logs/align_markers.log"
     shell:
         "python {input.program:q} --bins {input.bins:q} --references {input.refs:q} "
         "--lineage {tree_lineage} --threads {threads} --alignment {output.alignment:q} "
-        "--partitions {output.partitions:q} --loci {output.loci:q} > {log:q} 2>&1"
+        "--marker-occupancy {params.occupancy:q} --warn-below-loci {params.warn_below:q} "
+        "--partitions {output.partitions:q} --loci {output.loci:q} > {log:q} 2>&1 "
+        "|| {{ tail -n 10 {log:q} >&2; exit 1; }}\n"
+        "grep '^WARNING:' {log:q} >&2 || true"
 
 
 rule phylogenomics:
@@ -285,10 +302,19 @@ rule gene_trees:
         mkdir -p phylogeny/genes
         : > {output.trees:q}
         for locus in {input.loci:q}/*.faa; do
+            # ASTRAL needs quartets. Smaller loci still contribute to the supermatrix.
+            if [[ $(grep -c '^>' "$locus") -lt 4 ]]; then
+                echo "Skipping $locus: fewer than four taxa" >> {log:q}
+                continue
+            fi
             prefix="phylogeny/genes/$(basename "$locus" .faa)"
             iqtree3 -s "$locus" -m LG -nt 1 -seed 42 -pre "$prefix" -redo >> {log:q} 2>&1
             cat "$prefix.treefile" >> {output.trees:q}
         done
+        if [[ ! -s {output.trees:q} ]]; then
+            echo 'No loci with four or more taxa for ASTRAL.' >&2
+            exit 1
+        fi
         """
 
 
@@ -304,16 +330,11 @@ rule astral:
         "java -jar {input.jar:q} -i {input.trees:q} -o {output:q} > {log:q} 2>&1"
 
 
-rule report:
+checkpoint report:
     input:
         summaries=busco_summaries,
         metrics=lambda wc: [Path(p).with_suffix(".json").as_posix() for p in busco_summaries(wc)],
-        bins=bin_fastas,
-        tree=["super_tree_output.tre"] if references else [],
-        species_tree=["phylogeny/astral.tre"] if use_astral else []
-    params:
-        taxa=sorted(references),
-        selection=config.get("tree_bins", [])
+        bins=bin_fastas
     output:
         report="report/summary_report.md",
         table="report/busco.tsv"
@@ -337,17 +358,11 @@ rule report:
         for summary in input.summaries:
             path = Path(summary)
             sections.extend([f"## {path.parent.name} — {path.stem.removeprefix('short_summary.specific.')}", "```text", path.read_text().strip(), "```"])
-        sections.append("## Phylogeny")
-        if input.tree:
-            selected = params.selection or [Path(p).stem.removeprefix("bin.") for p in input.bins]
-            sections.append("Bins: " + ", ".join(selected))
-            sections.append("Reference taxa: " + ", ".join(params.taxa))
-            sections.append("[IQ-TREE supermatrix](../super_tree_output.tre)")
-            if input.species_tree:
-                sections.append("[Gene trees](../phylogeny/gene_trees.nwk)")
-                sections.append("[ASTRAL species tree](../phylogeny/astral.tre)")
-            else:
-                sections.append(f"ASTRAL skipped: {astral_jar} was not found.")
-        else:
-            sections.append("Phylogeny skipped: no reference proteomes in references/*.faa.")
+        sections.extend([
+            "## Optional phylogeny",
+            "This report precedes tree inference. For runs with references, check "
+            "`logs/align_markers.log` for locus counts. After a successful run, see "
+            "`super_tree_output.tre` and, if ASTRAL was enabled, "
+            "`phylogeny/gene_trees.nwk` and `phylogeny/astral.tre`."
+        ])
         Path(output.report).write_text("\n\n".join(sections) + "\n", encoding="utf-8")
